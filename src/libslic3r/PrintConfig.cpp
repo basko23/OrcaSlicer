@@ -299,6 +299,13 @@ static t_config_enum_values s_keys_map_WallInfillOrder {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(WallInfillOrder)
 
+static t_config_enum_values s_keys_map_IslandSortOrder{
+    {"default", int(IslandSortOrder::Default)},
+    {"left-to-right-top-to-bottom", int(IslandSortOrder::LeftToRightTopToBottom)},
+    {"large-to-small", int(IslandSortOrder::LargeToSmall)},
+    {"by-print-time", int(IslandSortOrder::ByPrintTime)},
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(IslandSortOrder)
 //BBS
 static t_config_enum_values s_keys_map_WallSequence {
     { "inner wall/outer wall",     int(WallSequence::InnerOuter) },
@@ -1996,6 +2003,82 @@ void PrintConfigDef::init_fff_params()
     def = this->add("print_compatible_printers", coStrings);
     def->set_default_value(new ConfigOptionStrings());
     def->cli = ConfigOptionDef::nocli;
+
+    def                = this->add("island_sort_order", coEnum);
+    def->label         = L("Island print order");
+    def->category      = L("Quality");
+    def->tooltip       = L("Controls the order in which disconnected islands are printed within "
+                           "the same object on each layer.\n\n"
+                           "Default: original slicer order (no change).\n\n"
+                           "Left to right, top to bottom: prints islands row by row in reading "
+                           "order. Islands whose Y-centroid is within a tolerance are grouped into "
+                           "the same row, then sorted left to right within the row. Useful for "
+                           "consistent cooling and predictable seam placement.\n\n"
+                           "Large to small: prints the largest islands (by bounding-box area) "
+                           "first. Larger islands generate more heat, so printing them early gives "
+                           "them more time to cool before the next visit.\n\n"
+                           "By print time: prints islands sorted by estimated extrusion time "
+                           "(longest first). Computed from total path length of perimeters and "
+                           "infill. More accurate than area-based sort for thin elongated features.");
+    def->enum_keys_map = &ConfigOptionEnum<IslandSortOrder>::get_enum_values();
+    def->enum_values.push_back("default");
+    def->enum_values.push_back("left-to-right-top-to-bottom");
+    def->enum_values.push_back("large-to-small");
+    def->enum_values.push_back("by-print-time");
+    def->enum_labels.push_back(L("Default order"));
+    def->enum_labels.push_back(L("Left to right, top to bottom"));
+    def->enum_labels.push_back(L("Large to small"));
+    def->enum_labels.push_back(L("By print time"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<IslandSortOrder>(IslandSortOrder::Default));
+
+    def           = this->add("island_row_tolerance", coFloat);
+    def->label    = L("Island row grouping tolerance");
+    def->category = L("Quality");
+    def->tooltip  = L("Controls how far apart two islands can be along the Y axis and still "
+                      "be treated as belonging to the same horizontal row.\n\n"
+                      "The actual Y threshold is: coefficient × (average island height).\n\n"
+                      "0.0 = islands must have identical Y centres to share a row.\n"
+                      "0.3 = islands within 30% of the average height are grouped (default).\n"
+                      "1.0 = islands within one full average-island-height are grouped.\n\n"
+                      "Applied in all modes when used as a tiebreaker, and as the primary "
+                      "grouping rule in Left-to-right / Top-to-bottom mode.");
+    def->min      = 0;
+    def->max      = 2;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat{0.3});
+
+    def           = this->add("island_size_tolerance", coFloat);
+    def->label    = L("Island size equality tolerance");
+    def->category = L("Quality");
+    def->tooltip  = L("Relative tolerance for the Large-to-small sort mode.\n\n"
+                      "Two islands are considered the same size when:\n"
+                      "  |area_A − area_B| / max(area_A, area_B) ≤ tolerance\n\n"
+                      "When sizes are equal under this threshold the position tiebreaker "
+                      "(left-to-right, top-to-bottom) is used instead.\n\n"
+                      "0.0 = any area difference is significant.\n"
+                      "0.05 = islands within 5% of each other are treated as equal (default).\n"
+                      "0.5 = islands within 50% of each other are treated as equal.");
+    def->min      = 0;
+    def->max      = 1;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat{0.05});
+
+    def           = this->add("island_time_tolerance", coFloat);
+    def->label    = L("Island print-time equality tolerance");
+    def->category = L("Quality");
+    def->tooltip  = L("Relative tolerance for the By-print-time sort mode.\n\n"
+                      "Two islands are considered to have the same print time when:\n"
+                      "  |time_A − time_B| / max(time_A, time_B) ≤ tolerance\n\n"
+                      "When times are equal under this threshold the position tiebreaker "
+                      "(left-to-right, top-to-bottom) is used instead.\n\n"
+                      "0.0 = any time difference is significant.\n"
+                      "0.05 = islands within 5% of each other are treated as equal (default).\n"
+                      "0.5 = islands within 50% of each other are treated as equal.");
+    def->min      = 0;
+    def->max      = 1;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat{0.05});
 
     def = this->add("print_sequence", coEnum);
     def->label = L("Print sequence");

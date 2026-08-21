@@ -242,6 +242,15 @@ enum class PrintOrder
     Count,
 };
 
+enum class IslandSortOrder
+{
+    Default,
+    LeftToRightTopToBottom,
+    LargeToSmall,
+    ByPrintTime,
+    Count,
+};
+
 enum class SlicingMode
 {
     // Regular, applying ClipperLib::pftNonZero rule when creating ExPolygons.
@@ -1765,6 +1774,10 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionBools,              enable_overhang_bridge_fan))
     ((ConfigOptionInts,               overhang_fan_speed))
     ((ConfigOptionEnumsGeneric,       overhang_fan_threshold))
+    ((ConfigOptionEnum<IslandSortOrder>, island_sort_order))
+    ((ConfigOptionFloat,                 island_row_tolerance))
+    ((ConfigOptionFloat,                 island_size_tolerance))
+    ((ConfigOptionFloat,                 island_time_tolerance))
     ((ConfigOptionEnum<PrintSequence>,print_sequence))
     ((ConfigOptionEnum<PrintOrder>,   print_order))
     ((ConfigOptionInts,               first_layer_print_sequence))

@@ -3048,6 +3048,10 @@ void TabPrint::build()
 
         optgroup = page->new_optgroup(L("Special mode"), L"param_special");
         optgroup->append_single_option_line("slicing_mode", "others_settings_special_mode#slicing-mode");
+        optgroup->append_single_option_line("island_sort_order", "others_settings_special_mode#island-sort-order");
+        optgroup->append_single_option_line("island_row_tolerance", "others_settings_special_mode#island-row-tolerance");
+        optgroup->append_single_option_line("island_size_tolerance", "others_settings_special_mode#island-size-tolerance");
+        optgroup->append_single_option_line("island_time_tolerance", "others_settings_special_mode#island-time-tolerance");
         optgroup->append_single_option_line("print_sequence", "others_settings_special_mode#print-sequence");
         optgroup->append_single_option_line("print_order", "others_settings_special_mode#intra-layer-order");
         optgroup->append_single_option_line("spiral_mode", "others_settings_special_mode#spiral-vase");

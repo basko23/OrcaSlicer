@@ -31,6 +31,7 @@
 #include <chrono>
 #include <iostream>
 #include <iterator>
+#include <numeric>
 #include <math.h>
 #include <stdlib.h>
 #include <string>
@@ -6463,34 +6464,155 @@ LayerResult GCode::process_layer(
                 // chain all islands nearest-neighbor from the current nozzle position (last_pos(),
                 // in this instance's frame after set_origin() above). Empty islands are skipped;
                 // the trailing catch-all island has no centroid to chain by and always goes last.
-                std::vector<ObjectByExtruder::Island> &islands = instance_to_print.object_by_extruder.islands;
-                std::vector<size_t> island_order = visit.islands;
+                std::vector<ObjectByExtruder::Island>& islands = instance_to_print.object_by_extruder.islands;
+                std::vector<size_t> island_order               = visit.islands;
                 if (island_order.empty()) {
                     island_order.reserve(islands.size());
                     if (layer_to_print.object_layer != nullptr && islands.size() == layer_to_print.object_layer->lslices.size() + 1) {
                         for (size_t i = 0; i + 1 < islands.size(); ++i)
                             if (!islands[i].by_region.empty())
                                 island_order.emplace_back(i);
-                        if (island_order.size() > 1) {
-                            Points island_centroids;
-                            island_centroids.reserve(island_order.size());
-                            for (size_t i : island_order)
-                                island_centroids.emplace_back(layer_to_print.object_layer->lslices[i].contour.centroid());
-                            const Point start_near = this->last_pos();
-                            std::vector<size_t> chain = chain_points(island_centroids, this->last_pos_defined() ? &start_near : nullptr);
-                            std::vector<size_t> ordered;
-                            ordered.reserve(island_order.size());
-                            for (size_t k : chain)
-                                ordered.emplace_back(island_order[k]);
-                            island_order = std::move(ordered);
-                        }
                         if (!islands.back().by_region.empty())
                             island_order.emplace_back(islands.size() - 1);
                     } else {
-                        // Unexpected islands layout, keep the stored order.
                         for (size_t i = 0; i < islands.size(); ++i)
                             island_order.emplace_back(i);
                     }
+                }
+
+                // ORCA: Apply island sort order AFTER island_order is fully built,
+                // regardless of whether it came from visit.islands or was built from scratch.
+                {
+                    const Layer* obj_layer           = layers[instance_to_print.layer_id].object_layer;
+                    const IslandSortOrder sort_order = print.config().island_sort_order;
+                    const double row_coeff           = print.config().island_row_tolerance;
+                    const double size_tol            = print.config().island_size_tolerance;
+                    const double time_tol            = print.config().island_time_tolerance;
+
+                    // Only sort real (non-fallback) islands — the fallback island is always last.
+                    // Count only indices that are valid lslice indices.
+                    const size_t n_lslices = obj_layer ? obj_layer->lslices.size() : 0;
+                    size_t n_real          = 0;
+                    for (size_t idx : island_order)
+                        if (idx < n_lslices)
+                            ++n_real;
+
+                    if (sort_order != IslandSortOrder::Default && obj_layer != nullptr && n_real > 1) {
+                        const std::vector<BoundingBox>& bboxes = obj_layer->lslices_bboxes;
+
+                        // Build tiebreaker: row tolerance from average height of sorted islands
+                        coord_t total_h = 0;
+                        size_t counted  = 0;
+                        for (size_t idx : island_order)
+                            if (idx < n_lslices && idx < bboxes.size()) {
+                                total_h += bboxes[idx].size().y();
+                                ++counted;
+                            }
+                        const coord_t row_tol = std::max(coord_t(scale_(1.0)),
+                                                         coord_t(counted > 0 ? total_h / coord_t(counted) * row_coeff : 0));
+
+                        const auto cmp_position = [&bboxes, row_tol, n_lslices](size_t a, size_t b) -> bool {
+                            // Fallback islands (>= n_lslices) go last
+                            if (a >= n_lslices || b >= n_lslices)
+                                return a < b;
+                            if (a >= bboxes.size() || b >= bboxes.size())
+                                return a < b;
+                            const Point ca = bboxes[a].center();
+                            const Point cb = bboxes[b].center();
+                            if (std::abs(ca.y() - cb.y()) > row_tol)
+                                return ca.y() > cb.y(); // higher Y = top of bed = first
+                            return ca.x() < cb.x();     // same row: left to right
+                        };
+
+                        // Separate real islands from fallback to preserve fallback at end
+                        std::vector<size_t> real_islands, fallback_islands;
+                        for (size_t idx : island_order)
+                            (idx < n_lslices ? real_islands : fallback_islands).push_back(idx);
+
+                        if (sort_order == IslandSortOrder::LeftToRightTopToBottom) {
+                            std::stable_sort(real_islands.begin(), real_islands.end(), cmp_position);
+
+                        } else if (sort_order == IslandSortOrder::LargeToSmall) {
+                            std::stable_sort(real_islands.begin(), real_islands.end(), [&](size_t a, size_t b) -> bool {
+                                if (a >= obj_layer->lslices.size() || b >= obj_layer->lslices.size())
+                                    return cmp_position(a, b);
+                                const double area_a = obj_layer->lslices[a].area();
+                                const double area_b = obj_layer->lslices[b].area();
+                                const double max_ab = std::max(area_a, area_b);
+                                if (max_ab > 1e-6 && std::abs(area_a - area_b) / max_ab > size_tol)
+                                    return area_a > area_b;
+                                return cmp_position(a, b);
+                            });
+
+                        } else if (sort_order == IslandSortOrder::ByPrintTime) {
+                            const auto speed_for_role = [](ExtrusionRole role, const PrintRegionConfig& cfg) -> double {
+                                switch (role) {
+                                case erExternalPerimeter: return std::max(1.0, cfg.outer_wall_speed.get_at(0));
+                                case erPerimeter: return std::max(1.0, cfg.inner_wall_speed.get_at(0));
+                                case erInternalInfill: return std::max(1.0, cfg.sparse_infill_speed.get_at(0));
+                                case erSolidInfill: return std::max(1.0, cfg.internal_solid_infill_speed.get_at(0));
+                                case erTopSolidInfill: return std::max(1.0, cfg.top_surface_speed.get_at(0));
+                                case erBridgeInfill: return std::max(1.0, cfg.bridge_speed.get_at(0));
+                                case erGapFill: return std::max(1.0, cfg.gap_infill_speed.get_at(0));
+                                case erIroning: return std::max(1.0, cfg.ironing_speed.value);
+                                default: return std::max(1.0, cfg.inner_wall_speed.get_at(0));
+                                }
+                            };
+
+                            std::function<double(const ExtrusionEntity*, const PrintRegionConfig&)> entity_time;
+                            entity_time = [&](const ExtrusionEntity* ee, const PrintRegionConfig& cfg) -> double {
+                                if (!ee)
+                                    return 0.0;
+                                if (const auto* loop = dynamic_cast<const ExtrusionLoop*>(ee)) {
+                                    double t = 0.0;
+                                    for (const ExtrusionPath& p : loop->paths)
+                                        t += unscale<double>(p.length()) / speed_for_role(p.role(), cfg);
+                                    return t;
+                                }
+                                if (const auto* path = dynamic_cast<const ExtrusionPath*>(ee))
+                                    return unscale<double>(path->length()) / speed_for_role(path->role(), cfg);
+                                if (const auto* coll = dynamic_cast<const ExtrusionEntityCollection*>(ee)) {
+                                    double t = 0.0;
+                                    for (const ExtrusionEntity* e : coll->entities)
+                                        t += entity_time(e, cfg);
+                                    return t;
+                                }
+                                return unscale<double>(ee->length()) / speed_for_role(erPerimeter, cfg);
+                            };
+
+                            std::unordered_map<size_t, double> print_times;
+                            for (size_t idx : real_islands) {
+                                if (idx >= islands.size())
+                                    continue;
+                                double island_time    = 0.0;
+                                const auto& by_region = islands[idx].by_region;
+                                for (size_t r = 0; r < by_region.size(); ++r) {
+                                    const PrintRegionConfig& rcfg = (r < (size_t) print.num_print_regions()) ?
+                                                                        print.get_print_region(r).config() :
+                                                                        m_config;
+                                    for (const ExtrusionEntity* ee : by_region[r].perimeters)
+                                        island_time += entity_time(ee, rcfg);
+                                    for (const ExtrusionEntity* ee : by_region[r].infills)
+                                        island_time += entity_time(ee, rcfg);
+                                }
+                                print_times[idx] = island_time;
+                            }
+
+                            std::stable_sort(real_islands.begin(), real_islands.end(), [&](size_t a, size_t b) -> bool {
+                                const double max_t = std::max(print_times[a], print_times[b]);
+                                if (max_t > 1e-9 && std::abs(print_times[a] - print_times[b]) / max_t > time_tol)
+                                    return print_times[a] > print_times[b];
+                                return cmp_position(a, b);
+                            });
+                        }
+
+                        // Reassemble: sorted real islands + fallback at end
+                        island_order.clear();
+                        island_order.insert(island_order.end(), real_islands.begin(), real_islands.end());
+                        island_order.insert(island_order.end(), fallback_islands.begin(), fallback_islands.end());
+                    }
+                    // Default: keep order from visit.islands (tour optimizer) or
+                    // nearest-neighbor (already done inside the empty-check block above)
                 }
                 for (size_t island_idx : island_order) {
                     ObjectByExtruder::Island &island = islands[island_idx];
